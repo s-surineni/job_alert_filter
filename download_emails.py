@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import List, Optional
 
 try:
+    from google.auth.exceptions import RefreshError
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
@@ -51,8 +52,22 @@ def get_gmail_service(credentials_path: str = "credentials.json", token_path: st
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             print("🔄 Refreshing expired credentials...")
-            creds.refresh(Request())
-        else:
+            try:
+                creds.refresh(Request())
+            except RefreshError as e:
+                # invalid_grant means the refresh token was revoked or has expired
+                # (e.g. OAuth consent screen left in "Testing" mode). Fall back to
+                # a fresh interactive authorization instead of failing.
+                if "invalid_grant" not in str(e):
+                    raise
+                print(
+                    f"[Warning] Saved credentials are no longer valid ({e}).\n"
+                    "Re-authorization is required.",
+                    file=sys.stderr
+                )
+                creds = None
+
+        if not creds or not creds.valid:
             if not os.path.exists(credentials_path):
                 raise FileNotFoundError(
                     f"Credentials file '{credentials_path}' not found! "

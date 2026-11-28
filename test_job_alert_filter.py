@@ -754,6 +754,10 @@ Cisco,Software Engineer IV,,5104697,3.6,2808
         self.assertTrue(html_out.startswith("<!DOCTYPE html>"))
         self.assertIn("<table>", html_out)
         self.assertIn("<strong>Senior Frontend Engineer</strong>", html_out)
+        self.assertIn(
+            '<a class="title-link" href="https://acme.com/jobs/1?x=1&amp;y=2"',
+            html_out,
+        )
         # User-controlled values are escaped and links remain clickable
         self.assertIn("Acme &amp; Sons", html_out)
         self.assertIn('href="https://acme.com/jobs/1?x=1&amp;y=2"', html_out)
@@ -767,6 +771,24 @@ Cisco,Software Engineer IV,,5104697,3.6,2808
         html_out = JobReporter.render([], output_format="html")
         self.assertIn("No matching jobs found.", html_out)
         self.assertNotIn("<table>", html_out)
+
+    def test_html_title_not_linked_without_web_url(self):
+        jobs = [
+            JobAlert(
+                title="Staff Engineer",
+                company="Acme Corp",
+                raw_salary=None,
+                min_annual_salary=None,
+                max_annual_salary=None,
+                sort_key_salary=0.0,
+                url_or_contact="jobs@acme.com",
+                source_email_subject="",
+            )
+        ]
+        html_out = JobReporter.render(jobs, output_format="html")
+        self.assertIn("<strong>Staff Engineer</strong>", html_out)
+        self.assertNotIn('<a class="title-link"', html_out)
+        self.assertIn("jobs@acme.com", html_out)
 
     def test_cli_json_format_removed(self):
         parser = build_cli()

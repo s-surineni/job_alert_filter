@@ -1257,11 +1257,27 @@ class JobReporter:
         def esc(value: Any) -> str:
             return html.escape(str(value)) if value is not None else ""
 
+        def apply_url(job: JobAlert) -> Optional[str]:
+            url = (job.url_or_contact or "").strip()
+            if url.lower().startswith(("http://", "https://")):
+                return url
+            return None
+
+        def title_cell(job: JobAlert, idx: int) -> str:
+            title = f"<strong>{esc(job.title)}</strong>"
+            url = apply_url(job)
+            if url:
+                return (
+                    f'<a class="title-link" href="{esc(url)}" target="_blank" '
+                    f'rel="noopener noreferrer">{title}</a>'
+                )
+            return title
+
         def link_cell(job: JobAlert, idx: int) -> str:
             url = (job.url_or_contact or "").strip()
             if not url:
                 return "N/A"
-            if url.lower().startswith(("http://", "https://")):
+            if apply_url(job):
                 return (
                     f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer">'
                     f'Apply&nbsp;&#8599;</a>'
@@ -1271,7 +1287,7 @@ class JobReporter:
         # (header, css class, cell renderer)
         cols: List[Tuple[str, str, Any]] = [
             ("Rank", "num", lambda j, idx: str(idx)),
-            ("Job Title", "text", lambda j, idx: f"<strong>{esc(j.title)}</strong>"),
+            ("Job Title", "text", title_cell),
             ("Company", "text", lambda j, idx: esc(j.company)),
         ]
         if has_rankings:
@@ -1377,6 +1393,8 @@ class JobReporter:
       .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
       a { color: var(--accent); text-decoration: none; font-weight: 600; }
       a:hover { text-decoration: underline; }
+      a.title-link { color: inherit; }
+      a.title-link:hover { color: var(--accent); text-decoration: underline; }
       .empty { color: var(--muted); padding: 1.5rem 0; }
       @media (max-width: 640px) {
         body { padding: 1.25rem 0.75rem 2rem; }

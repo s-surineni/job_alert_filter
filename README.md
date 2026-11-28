@@ -39,7 +39,7 @@ A high-performance, modular CLI toolkit to automate the ingestion of job alert e
 │  - Min-salary threshold filter  │
 │  - Priority sort: Co. Tier ──▶  │
 │    Pos. Rank ──▶ Salary         │
-│  - Terminal Table / MD / CSV    │
+│  - Table / MD / CSV / HTML      │
 └─────────────────────────────────┘
 ```
 
@@ -209,6 +209,12 @@ python3 job_alert_filter.py -i emails/ -f csv > ranked_jobs.csv
 ```
 Enables direct import into Google Sheets, Airtable, or Excel for job application tracking.
 
+### 4. HTML Report
+```bash
+python3 job_alert_filter.py -i emails/ -f html > ranked_jobs.html
+```
+Writes a standalone, self-contained HTML page (no external assets or network calls) with the same ranked table, clickable application links, and automatic light/dark theme support. Open it directly in any browser or share it as a single file.
+
 ---
 
 ## 🔍 Advanced Filtering Flags
@@ -263,4 +269,4 @@ Tests cover:
 - Role filtering, inclusion, and exclusion rules
 - Multi-job digest card splitting (LinkedIn, Naukri)
 - Company and position preference matching & sorting order
-- CLI output formatting (Table, Markdown, JSON, CSV)
+- CLI output formatting (Table, Markdown, CSV, HTML)

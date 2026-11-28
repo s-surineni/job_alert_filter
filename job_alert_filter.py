@@ -10,7 +10,7 @@ Features:
 - Regex-based Extraction of Job Title, Company, URLs, and Compensation
 - Smart Salary Normalization (Annual ranges, shorthand $150k, hourly $75/hr to annual)
 - Frontend Role Matching with customizable include/exclude keyword filters
-- Multiple Output Formats: Terminal Table, Markdown, JSON, and CSV
+- Multiple Output Formats: Terminal Table, Markdown, CSV, and HTML
 
 Author: Google Antigravity Agent
 License: MIT
@@ -1128,6 +1128,9 @@ class JobReporter:
         elif output_format == "csv":
             return cls._render_csv(sorted_jobs)
 
+        elif output_format == "html":
+            return cls._render_html(sorted_jobs)
+
         else:
             return cls._render_terminal_table(sorted_jobs)
 
@@ -1244,6 +1247,164 @@ class JobReporter:
                 ])
         return output.getvalue()
 
+    @staticmethod
+    def _render_html(jobs: List[JobAlert]) -> str:
+        """Renders ranked jobs as a standalone, self-contained HTML document."""
+        has_rankings = any(j.company_rank < 99 or j.target_position for j in jobs)
+        has_ratings = any(j.rating is not None for j in jobs)
+        has_alumni = any(j.company_alumni is not None and j.company_alumni > 0 for j in jobs)
+
+        def esc(value: Any) -> str:
+            return html.escape(str(value)) if value is not None else ""
+
+        def link_cell(job: JobAlert, idx: int) -> str:
+            url = (job.url_or_contact or "").strip()
+            if not url:
+                return "N/A"
+            if url.lower().startswith(("http://", "https://")):
+                return (
+                    f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer">'
+                    f'Apply&nbsp;&#8599;</a>'
+                )
+            return esc(url)
+
+        # (header, css class, cell renderer)
+        cols: List[Tuple[str, str, Any]] = [
+            ("Rank", "num", lambda j, idx: str(idx)),
+            ("Job Title", "text", lambda j, idx: f"<strong>{esc(j.title)}</strong>"),
+            ("Company", "text", lambda j, idx: esc(j.company)),
+        ]
+        if has_rankings:
+            cols.append(("Co. Rank", "num", lambda j, idx: esc(j.display_company_rank)))
+            cols.append(("Target Pos", "text", lambda j, idx: esc(j.display_target_position)))
+        if has_alumni:
+            cols.append(("Alumni", "num", lambda j, idx: esc(j.display_company_alumni)))
+        if has_ratings:
+            cols.append(("Rating", "num", lambda j, idx: esc(j.display_rating)))
+            cols.append(("Target Salary", "text", lambda j, idx: esc(j.target_salary or "-")))
+        cols.append(("Estimated Annual Salary", "num", lambda j, idx: esc(j.normalized_annual_summary)))
+        cols.append(("Raw Salary", "text", lambda j, idx: esc(j.display_salary)))
+        cols.append(("Link", "text", link_cell))
+
+        if jobs:
+            header_cells = "".join(
+                f'<th class="{css}">{esc(name)}</th>' for name, css, _ in cols
+            )
+            body_rows = []
+            for idx, job in enumerate(jobs, 1):
+                cells = "".join(
+                    f'<td class="{css}">{fn(job, idx)}</td>' for _, css, fn in cols
+                )
+                body_rows.append(f"            <tr>{cells}</tr>")
+            table = (
+                "        <table>\n"
+                "          <thead>\n"
+                f"            <tr>{header_cells}</tr>\n"
+                "          </thead>\n"
+                "          <tbody>\n"
+                + "\n".join(body_rows) + "\n"
+                "          </tbody>\n"
+                "        </table>"
+            )
+            summary = f'        <p class="summary">{len(jobs)} ranked position(s)</p>'
+        else:
+            table = '        <p class="empty">No matching jobs found.</p>'
+            summary = ""
+
+        styles = """
+      :root {
+        color-scheme: light dark;
+        --bg: #f6f7f9;
+        --surface: #ffffff;
+        --text: #1c2330;
+        --muted: #5c6675;
+        --border: #e2e6ec;
+        --accent: #2563eb;
+        --stripe: #f8fafc;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #11151c;
+          --surface: #181d26;
+          --text: #e6ebf2;
+          --muted: #9aa6b8;
+          --border: #2a3240;
+          --accent: #7aa2ff;
+          --stripe: #1d232d;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 2rem 1.25rem 3rem;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          "Helvetica Neue", Arial, sans-serif;
+        line-height: 1.45;
+      }
+      main { max-width: 1200px; margin: 0 auto; }
+      h1 { margin: 0 0 0.25rem; font-size: 1.6rem; letter-spacing: -0.01em; }
+      .summary { margin: 0 0 1.25rem; color: var(--muted); font-size: 0.9rem; }
+      .table-wrap {
+        overflow-x: auto;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+      }
+      table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+      th, td {
+        padding: 0.7rem 0.85rem;
+        text-align: left;
+        vertical-align: top;
+        border-bottom: 1px solid var(--border);
+      }
+      th {
+        position: sticky;
+        top: 0;
+        background: var(--surface);
+        color: var(--muted);
+        font-size: 0.72rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        white-space: nowrap;
+      }
+      tbody tr:nth-child(even) { background: var(--stripe); }
+      tbody tr:last-child td { border-bottom: none; }
+      tbody tr:hover { background: rgba(37, 99, 235, 0.06); }
+      .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      a { color: var(--accent); text-decoration: none; font-weight: 600; }
+      a:hover { text-decoration: underline; }
+      .empty { color: var(--muted); padding: 1.5rem 0; }
+      @media (max-width: 640px) {
+        body { padding: 1.25rem 0.75rem 2rem; }
+        th, td { padding: 0.6rem 0.65rem; }
+      }
+"""
+
+        return (
+            "<!DOCTYPE html>\n"
+            '<html lang="en">\n'
+            "  <head>\n"
+            '    <meta charset="utf-8">\n'
+            '    <meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            "    <title>Ranked Job Opportunities</title>\n"
+            f"    <style>{styles}    </style>\n"
+            "  </head>\n"
+            "  <body>\n"
+            "    <main>\n"
+            "      <h1>Ranked Job Opportunities</h1>\n"
+            f"{summary}\n"
+            '      <div class="table-wrap">\n'
+            f"{table}\n"
+            "      </div>\n"
+            "    </main>\n"
+            "  </body>\n"
+            "</html>"
+        )
+
 
 # ==============================================================================
 # 6. Orchestration & CLI
@@ -1291,7 +1452,7 @@ def run_pipeline(
 
     # Render results
     output = JobReporter.render(matched_jobs, output_format=output_format)
-    print("\n" + output)
+    print(output if output_format == "html" else "\n" + output)
 
     # Summary
     if output_format == "table" and matched_jobs:
@@ -1330,6 +1491,9 @@ Examples:
   # Export rankings to CSV:
   python3 job_alert_filter.py -i alerts.txt --format csv > ranked_jobs.csv
 
+  # Export a self-contained HTML report:
+  python3 job_alert_filter.py -i alerts.txt --format html > ranked_jobs.html
+
   # Disable rankings and sort purely by salary:
   python3 job_alert_filter.py -i alerts.txt --no-rankings
 
@@ -1354,7 +1518,7 @@ Examples:
     )
     parser.add_argument(
         "-f", "--format",
-        choices=["table", "markdown", "csv"],
+        choices=["table", "markdown", "csv", "html"],
         default="table",
         help="Output presentation format (default: table)"
     )

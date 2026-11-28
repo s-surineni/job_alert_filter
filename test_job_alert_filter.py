@@ -732,13 +732,51 @@ Cisco,Software Engineer IV,,5104697,3.6,2808
         self.assertIn("Principal Frontend", csv_out)
         self.assertNotIn("position_rank", csv_out)
 
+    def test_html_rendering(self):
+        jobs = [
+            JobAlert(
+                title="Senior Frontend Engineer",
+                company="Acme & Sons",
+                raw_salary="$150k",
+                min_annual_salary=150000.0,
+                max_annual_salary=150000.0,
+                sort_key_salary=150000.0,
+                url_or_contact="https://acme.com/jobs/1?x=1&y=2",
+                source_email_subject="Alert",
+                company_rank=1,
+                target_position="Principal Frontend",
+                rating=4.5,
+                number_of_ratings=1200,
+                company_alumni=15,
+            )
+        ]
+        html_out = JobReporter.render(jobs, output_format="html")
+        self.assertTrue(html_out.startswith("<!DOCTYPE html>"))
+        self.assertIn("<table>", html_out)
+        self.assertIn("<strong>Senior Frontend Engineer</strong>", html_out)
+        # User-controlled values are escaped and links remain clickable
+        self.assertIn("Acme &amp; Sons", html_out)
+        self.assertIn('href="https://acme.com/jobs/1?x=1&amp;y=2"', html_out)
+        self.assertIn("Tier 1", html_out)
+        self.assertIn("Principal Frontend", html_out)
+        self.assertIn("15 alumni", html_out)
+        self.assertIn("★ 4.5 (1.2k)", html_out)
+        self.assertIn("$150,000/yr", html_out)
+
+    def test_html_rendering_empty(self):
+        html_out = JobReporter.render([], output_format="html")
+        self.assertIn("No matching jobs found.", html_out)
+        self.assertNotIn("<table>", html_out)
+
     def test_cli_json_format_removed(self):
         parser = build_cli()
         with self.assertRaises(SystemExit):
             parser.parse_args(["--format", "json"])
-        # table, markdown, csv should be valid
+        # table, markdown, csv, html should be valid
         args = parser.parse_args(["--format", "csv"])
         self.assertEqual(args.format, "csv")
+        args = parser.parse_args(["--format", "html"])
+        self.assertEqual(args.format, "html")
 
     def test_default_rankings_csv_file_validity(self):
         rankings_file = os.path.join(os.path.dirname(__file__), "rankings.csv")

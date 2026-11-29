@@ -14,7 +14,9 @@ from __future__ import annotations
 import argparse
 import base64
 import os
+import socket
 import sys
+import time
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -26,6 +28,8 @@ try:
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
     from googleapiclient.discovery import build
+    from googleapiclient.errors import HttpError
+    from httplib2 import ServerNotFoundError
 except ImportError:
     print(
         "[Error] Google API client libraries not found.\n"
@@ -37,6 +41,48 @@ except ImportError:
     sys.exit(1)
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
+
+# Transient failures worth retrying (DNS blips, dropped connections, rate limits,
+# and Google's 5xx responses).
+RETRYABLE_HTTP_STATUS = {429, 500, 502, 503, 504}
+
+
+def _is_retryable(exc: Exception) -> bool:
+    """Returns True for temporary network/server errors that are safe to retry."""
+    if isinstance(exc, (ServerNotFoundError, socket.gaierror, ConnectionError, TimeoutError)):
+        return True
+    if isinstance(exc, HttpError):
+        status = getattr(getattr(exc, "resp", None), "status", None)
+        return status in RETRYABLE_HTTP_STATUS
+    return False
+
+
+def _retry_call(func, *, attempts: int = 3, base_delay: float = 2.0, label: str = "Gmail API request"):
+    """Calls ``func`` with exponential backoff on transient errors."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return func()
+        except Exception as exc:  # noqa: BLE001 - re-raised when not retryable
+            if not _is_retryable(exc) or attempt == attempts:
+                raise
+            delay = base_delay * (2 ** (attempt - 1))
+            print(
+                f"[Warning] {label} failed ({exc}). "
+                f"Retrying in {delay:.0f}s (attempt {attempt}/{attempts})...",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(delay)
+
+
+def _execute_with_retry(request, *, attempts: int = 3, base_delay: float = 2.0, label: str = "Gmail API request"):
+    """Executes a googleapiclient request with retries for transient failures."""
+    return _retry_call(
+        request.execute,
+        attempts=attempts,
+        base_delay=base_delay,
+        label=label,
+    )
 
 
 def get_gmail_service(credentials_path: str = "credentials.json", token_path: str = "token.json"):
@@ -90,11 +136,20 @@ def download_emails(
     service,
     query: str = "newer_than:1d",
     output_dir: str = "emails",
-    max_results: int = 50
+    max_results: int = 50,
+    clean: bool = True,
 ) -> List[Path]:
     """Downloads messages matching query and writes them as .eml files."""
     dest = Path(output_dir)
     dest.mkdir(parents=True, exist_ok=True)
+
+    if clean:
+        removed = 0
+        for existing in dest.glob("*.eml"):
+            existing.unlink()
+            removed += 1
+        if removed:
+            print(f"🧹 Cleared {removed} old .eml file(s) from '{output_dir}/'")
 
     print(f"🔍 Searching Gmail for: '{query}' (up to {max_results} messages)...")
     res = service.users().messages().list(userId="me", q=query, maxResults=min(max_results, 100)).execute()
@@ -173,6 +228,11 @@ def main():
         default=50,
         help="Maximum number of emails to fetch (default: 50)"
     )
+    parser.add_argument(
+        "--keep-old",
+        action="store_true",
+        help="Keep existing .eml files in the output directory instead of clearing them before download"
+    )
     args = parser.parse_args()
 
     query = args.query if args.query else f"newer_than:{args.days}d"
@@ -183,7 +243,8 @@ def main():
             service=service,
             query=query,
             output_dir=args.output,
-            max_results=args.max_results
+            max_results=args.max_results,
+            clean=not args.keep_old,
         )
     except Exception as e:
         print(f"\n[Error] {e}", file=sys.stderr)

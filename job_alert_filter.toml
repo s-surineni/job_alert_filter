@@ -1,0 +1,61 @@
+# Job Alert Filter - example configuration (v1)
+#
+# Copy to ./job_alert_filter.toml and adjust as needed.
+# Auto-discovered filename: job_alert_filter.toml (current working directory only).
+# CLI flags override config values. Use --no-config to ignore config.
+#
+# Optional keys are omitted to mean "unset/default/auto". TOML has no null;
+# do not add null-like workarounds. --print-config emits JSON null for unset optionals.
+# Relative paths in this file resolve relative to the config file directory.
+
+[input]
+# Path to input source: .txt/.eml/.json file, directory of .eml files, or '-' for stdin.
+# alerts.txt is the default local plain-text file for raw/pasted job alert emails.
+# Use it for quick testing or offline runs without Gmail download; separate multiple emails
+# with divider lines (--- / ===) or standard headers (From:/Subject:/Date:).
+path = "emails"
+# Only include emails received within the last N days; omit for no limit.
+days = 1
+
+[filter]
+# false bypasses filtering (same as --all).
+enabled = true
+# Minimum normalized annual salary threshold; omit for no threshold.
+# min_salary = 175000
+# Minimum company alumni count; omit for no threshold.
+# min_alumni = 5
+# Extra keywords to include. include_mode controls how this combines with built-in defaults.
+include = []
+# Keywords to exclude. exclude_mode controls how this combines with built-in defaults.
+exclude = []
+# "extend" = built-in defaults + configured list; "replace" = configured list only.
+include_mode = "extend"
+exclude_mode = "extend"
+
+[ranking]
+# false disables ranking (same as --no-rankings).
+enabled = true
+# Path to rankings CSV; omit for auto-detect ./rankings.csv when present.
+# rankings_file = "rankings.csv"
+
+[output]
+# One of: table, markdown, csv, html
+format = "html"
+# Write report to a file instead of stdout; omit or null for stdout.
+path = "ranked_jobs.html"
+
+[download]
+# Gmail search window used when query is not set.
+days = 1
+# Custom Gmail search query; when set, overrides days (unless CLI --days is passed explicitly).
+# query = 'newer_than:2d (from:linkedin.com OR from:naukri.com OR "job alert")'
+# Directory where .eml files are saved.
+output_dir = "emails"
+# OAuth client credentials file.
+credentials = "credentials.json"
+# OAuth token cache file.
+token = "token.json"
+# Maximum emails to fetch per run.
+max_results = 50
+# true clears existing .eml files before download; false keeps old files (--keep-old).
+clean = true

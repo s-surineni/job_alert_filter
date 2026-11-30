@@ -260,6 +260,33 @@ View job: https://www.linkedin.com/comm/jobs/view/9999/
         matched, _ = self.filter.is_match(jobs[0])
         self.assertTrue(matched)
 
+    def test_digest_card_title_fallback_not_subject(self):
+        body = """
+Senior Technical Architect Frontend eCommerce
+Litmus7
+Bengaluru
+
+1 company alum
+View job: https://www.linkedin.com/comm/jobs/view/4463331984/
+
+---------------------------------------------------------
+
+Guidewire Digital-Senior
+EY
+Trivandrum
+
+131 company alumni
+View job: https://www.linkedin.com/comm/jobs/view/4477702570/
+"""
+        email = RawEmail(subject="Litmus7 Senior Technical Architect Frontend eCommerce", body=body)
+        jobs = self.parser.parse_email(email)
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(jobs[0].title, "Senior Technical Architect Frontend eCommerce")
+        self.assertEqual(jobs[0].company, "Litmus7")
+        self.assertEqual(jobs[1].title, "Guidewire Digital-Senior")
+        self.assertEqual(jobs[1].company, "EY")
+        self.assertEqual(jobs[1].url_or_contact, "https://www.linkedin.com/comm/jobs/view/4477702570/")
+
     def test_naukri_format_extraction(self):
         body = """
 Hiring for an IT Services & Consulting company
@@ -1162,6 +1189,33 @@ query = "from:linkedin.com"
             data2 = json.loads(proc2.stdout)
             self.assertEqual(data2["output"]["format"], "csv")
             self.assertEqual(data2["input"]["path"], "alerts.txt")
+
+    def test_output_path_config_and_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            cwd = Path(td)
+            alerts = cwd / "alerts.txt"
+            alerts.write_text("From: a@b.com\nSubject: Senior Frontend Engineer\n\nPosition: Senior Frontend Engineer\nCompany: Acme\nSalary: $150,000 / year\n", encoding="utf-8")
+            out_file = cwd / "out" / "report.html"
+            cfg = cwd / "job_alert_filter.toml"
+            cfg.write_text('[input]\npath = "alerts.txt"\n\n[output]\nformat = "html"\npath = "out/report.html"\n', encoding="utf-8")
+
+            cmd = [sys.executable, str(Path(__file__).with_name("job_alert_filter.py")), "--config", str(cfg), "--no-rankings"]
+            proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(out_file.exists())
+            content = out_file.read_text(encoding="utf-8")
+            self.assertIn("<!DOCTYPE html>", content)
+            self.assertIn("Acme", content)
+            # stdout should not contain the HTML report when writing to file
+            self.assertNotIn("<!DOCTYPE html>", proc.stdout)
+
+            # CLI -o overrides config output.path
+            out2 = cwd / "override.md"
+            cmd2 = [sys.executable, str(Path(__file__).with_name("job_alert_filter.py")), "--config", str(cfg), "--no-rankings", "-f", "markdown", "-o", str(out2)]
+            proc2 = subprocess.run(cmd2, cwd=str(cwd), capture_output=True, text=True)
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            self.assertTrue(out2.exists())
+            self.assertIn("| Rank |", out2.read_text(encoding="utf-8"))
 
     def test_backward_compat_no_config_no_extra_stderr(self):
         with tempfile.TemporaryDirectory() as td:

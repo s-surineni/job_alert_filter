@@ -55,6 +55,7 @@ SCHEMA: Dict[str, Dict[str, Any]] = {
     },
     "output": {
         "format": {"type": "enum", "values": ["table", "markdown", "csv", "html"], "default": "table"},
+        "path": {"type": "string_or_null", "default": None},
     },
     "download": {
         "days": {"type": "int", "default": 1},
@@ -71,6 +72,7 @@ SCHEMA: Dict[str, Dict[str, Any]] = {
 CONFIG_PATH_KEYS = {
     ("input", "path"),
     ("ranking", "rankings_file"),
+    ("output", "path"),
     ("download", "output_dir"),
     ("download", "credentials"),
     ("download", "token"),
@@ -230,6 +232,7 @@ def default_resolved_config() -> Dict[str, Any]:
         },
         "output": {
             "format": SCHEMA["output"]["format"]["default"],
+            "path": SCHEMA["output"]["path"]["default"],
         },
         "download": {
             "days": SCHEMA["download"]["days"]["default"],
@@ -295,6 +298,8 @@ def apply_config_to_resolved(resolved: Dict[str, Any], normalized: Dict[str, Dic
     ocfg = normalized.get("output", {})
     if "format" in ocfg:
         out["output"]["format"] = ocfg["format"]
+    if "path" in ocfg:
+        out["output"]["path"] = ocfg["path"]
 
     # download
     dcfg = normalized.get("download", {})
@@ -372,6 +377,8 @@ def resolve_job_alert_filter_config(
 
     if _argv_has_option(argv, "-f", "--format"):
         resolved["output"]["format"] = args.format
+    if _argv_has_option(argv, "-o", "--output"):
+        resolved["output"]["path"] = args.output
 
     return resolved
 

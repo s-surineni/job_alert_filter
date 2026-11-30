@@ -212,8 +212,10 @@ Enables direct import into Google Sheets, Airtable, or Excel for job application
 ### 4. HTML Report
 ```bash
 python3 job_alert_filter.py -i emails/ -f html > ranked_jobs.html
+# or write directly to a file:
+python3 job_alert_filter.py -i emails/ -f html -o ranked_jobs.html
 ```
-Writes a standalone, self-contained HTML page (no external assets or network calls) with the same ranked table, clickable application links, and automatic light/dark theme support. Open it directly in any browser or share it as a single file.
+Writes a standalone, self-contained HTML page (no external assets or network calls) with the same ranked table, clickable application links, and automatic light/dark theme support. Open it directly in any browser or share it as a single file. You can also set `output.path` in `job_alert_filter.toml`.
 
 ---
 
@@ -255,7 +257,7 @@ Every output format includes an **Alert Date** column (the source email's `Date`
    ```bash
    python3 job_alert_filter.py -i alerts.txt
    ```
-   Paste one or more emails separated by divider lines (`---` or `===`) or standard headers (`From:`, `Subject:`).
+   `alerts.txt` is the default input. It’s useful for quick/offline testing or manual copy-paste without Gmail download. Paste one or more raw emails separated by divider lines (`---` or `===`) or standard headers (`From:`, `Subject:`, `Date:`).
 3. **Piped Input (`stdin`)**:
    ```bash
    cat alerts.txt | python3 job_alert_filter.py -i -

@@ -874,14 +874,21 @@ class JobParser:
         if not title and lines:
             first_line = lines[0]
             norm_first_line = re.sub(r"[_\-–—]+", " ", first_line)
+            has_role_keyword = bool(re.search(
+                r"\b(?:engineer|developer|architect|designer|lead|manager|specialist|sde|analyst|consultant|programmer|frontend|front-end|ui|fullstack|full-stack|software|member of technical staff|mts|react|vue|angular|typescript|javascript|senior|staff|principal|junior|associate|intern|director|head|vp)\b",
+                norm_first_line,
+                re.IGNORECASE
+            ))
+            looks_like_digest_card = bool(
+                re.search(r"\bView job\b|\bApply\b", block_clean, re.IGNORECASE)
+                and len(lines) >= 2
+                and not first_line.startswith(("http", "www", "View job", "Apply", "Location:", "Salary:", "Posted by", "Hiring for", "Hi "))
+                and len(first_line) < 140
+            )
             is_title_candidate = (
                 not first_line.startswith(("http", "www", "View job", "Apply", "Location:", "Salary:", "Posted by", "Hiring for", "Hi "))
                 and len(first_line) < 140
-                and bool(re.search(
-                    r"\b(?:engineer|developer|architect|designer|lead|manager|specialist|sde|analyst|consultant|programmer|frontend|front-end|ui|fullstack|full-stack|software|member of technical staff|mts|react|vue|angular|typescript|javascript)\b",
-                    norm_first_line,
-                    re.IGNORECASE
-                ))
+                and (has_role_keyword or looks_like_digest_card)
             )
             if is_title_candidate:
                 title = first_line
@@ -1501,7 +1508,8 @@ def run_pipeline(
     output_format: str = "table",
     show_all: bool = False,
     ranking_config: Optional[RankingConfig] = None,
-    days: Optional[int] = None
+    days: Optional[int] = None,
+    output_path: Optional[str] = None,
 ) -> int:
     """Executes ingestion -> parsing -> filtering -> sorting -> reporting."""
     print("📥 Ingesting emails...", file=sys.stderr)
@@ -1546,7 +1554,14 @@ def run_pipeline(
 
     # Render results
     output = JobReporter.render(matched_jobs, output_format=output_format)
-    print(output if output_format == "html" else "\n" + output)
+    rendered = output if output_format == "html" else "\n" + output
+    if output_path:
+        out_file = Path(output_path)
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_text(rendered, encoding="utf-8")
+        print(f"   ✓ Wrote {output_format.upper()} report to '{out_file}'", file=sys.stderr)
+    else:
+        print(rendered)
 
     # Summary
     if output_format == "table" and matched_jobs:
@@ -1618,6 +1633,11 @@ Examples:
         choices=["table", "markdown", "csv", "html"],
         default="table",
         help="Output presentation format (default: table)"
+    )
+    parser.add_argument(
+        "-o", "--output",
+        default=None,
+        help="Write report output to a file instead of stdout (default: stdout)"
     )
     parser.add_argument(
         "--min-salary",
@@ -1719,6 +1739,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         show_all=not resolved["filter"]["enabled"],
         ranking_config=ranking_config,
         days=resolved["input"]["days"],
+        output_path=resolved["output"]["path"],
     )
 
 

@@ -9,7 +9,10 @@
 # Relative paths in this file resolve relative to the config file directory.
 
 [input]
-# Path to alerts file (.txt/.eml/.json), directory, or '-' for stdin.
+# Path to input source: .txt/.eml/.json file, directory of .eml files, or '-' for stdin.
+# alerts.txt is the default local plain-text file for raw/pasted job alert emails.
+# Use it for quick testing or offline runs without Gmail download; separate multiple emails
+# with divider lines (--- / ===) or standard headers (From:/Subject:/Date:).
 path = "alerts.txt"
 # Only include emails received within the last N days; omit for no limit.
 # days = 2
@@ -38,6 +41,8 @@ enabled = true
 [output]
 # One of: table, markdown, csv, html
 format = "table"
+# Write report to a file instead of stdout; omit or null for stdout.
+# path = "ranked_jobs.html"
 
 [download]
 # Gmail search window used when query is not set.

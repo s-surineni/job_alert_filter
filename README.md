@@ -234,7 +234,12 @@ python3 job_alert_filter.py -i emails/ --exclude wordpress junior intern
 
 # Bypass frontend filters to inspect every parsed opening:
 python3 job_alert_filter.py -i emails/ --all
+
+# Only consider emails received in the last 2 days (skips older alerts):
+python3 job_alert_filter.py -i emails/ --days 2
 ```
+
+Every output format includes an **Alert Date** column (the source email's `Date`), so you can tell which day each opening came from.
 
 ---
 

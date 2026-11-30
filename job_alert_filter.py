@@ -27,10 +27,62 @@ import re
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser, Parser
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from job_alert_config import (
+    ConfigError,
+    add_common_config_args,
+    load_and_validate_config,
+    print_resolved_config,
+    resolve_job_alert_filter_config,
+)
+
+
+def parse_email_date(value: Optional[str]) -> Optional[datetime]:
+    """Parse an RFC 2822 ``Date`` header into a timezone-aware datetime."""
+    if not value:
+        return None
+    try:
+        parsed = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def filter_emails_by_recency(
+    emails: List["RawEmail"],
+    days: Optional[int],
+    now: Optional[datetime] = None
+) -> Tuple[List["RawEmail"], int]:
+    """
+    Keeps only emails whose ``Date`` header falls within the last ``days`` days.
+
+    Emails without a parseable date are kept so they are never silently dropped.
+    Returns the kept emails and the number of older emails that were skipped.
+    """
+    if days is None or days <= 0:
+        return emails, 0
+
+    reference = now or datetime.now(timezone.utc)
+    cutoff = reference - timedelta(days=days)
+    kept: List["RawEmail"] = []
+    skipped = 0
+    for email in emails:
+        email_date = parse_email_date(email.date)
+        if email_date is None or email_date >= cutoff:
+            kept.append(email)
+        else:
+            skipped += 1
+    return kept, skipped
 
 
 # ==============================================================================
@@ -48,6 +100,7 @@ class JobAlert:
     sort_key_salary: float
     url_or_contact: Optional[str]
     source_email_subject: str
+    alert_date: Optional[str] = None
     currency: str = "$"
     company_rank: int = 99
     position_rank: int = 99
@@ -121,6 +174,15 @@ class JobAlert:
                 return "1 alum"
             return f"{self.company_alumni:,} alumni"
         return "-"
+
+    @property
+    def display_alert_date(self) -> str:
+        """Compact, sortable representation of the source email date."""
+        parsed = parse_email_date(self.alert_date)
+        if parsed is not None:
+            return parsed.strftime("%Y-%m-%d")
+        fallback = (self.alert_date or "").strip()
+        return fallback or "-"
 
 
 @dataclass
@@ -905,6 +967,7 @@ class JobParser:
             sort_key_salary=sort_key,
             url_or_contact=url_match,
             source_email_subject=email.subject,
+            alert_date=email.date,
             currency=currency,
             company_alumni=company_alumni
         )
@@ -1147,6 +1210,7 @@ class JobReporter:
         col_rank = 4
         col_title = max(18, min(30, max(len(j.title) for j in jobs)))
         col_company = max(12, min(20, max(len(j.company) for j in jobs)))
+        col_alert_date = 10
         col_co_rank = 9
         col_target_pos = max(12, min(25, max(len(j.display_target_position) for j in jobs)))
         col_alumni = 12
@@ -1158,6 +1222,7 @@ class JobReporter:
             ("#", col_rank, lambda j, idx: str(idx)),
             ("Job Title", col_title, lambda j, idx: (j.title[:col_title - 3] + "...") if len(j.title) > col_title else j.title),
             ("Company", col_company, lambda j, idx: (j.company[:col_company - 3] + "...") if len(j.company) > col_company else j.company),
+            ("Alert Date", col_alert_date, lambda j, idx: j.display_alert_date),
         ]
         if has_rankings:
             cols.append(("Co. Rank", col_co_rank, lambda j, idx: j.display_company_rank))
@@ -1195,6 +1260,7 @@ class JobReporter:
             ("Rank", ":---", lambda j, idx: str(idx)),
             ("Job Title", ":---", lambda j, idx: f"**{j.title}**"),
             ("Company", ":---", lambda j, idx: j.company),
+            ("Alert Date", ":---", lambda j, idx: j.display_alert_date),
         ]
         if has_rankings:
             cols.append(("Co. Rank", ":---:", lambda j, idx: f"`{j.display_company_rank}`"))
@@ -1222,10 +1288,10 @@ class JobReporter:
         writer = csv.writer(output)
         has_rankings = any(j.company_rank < 99 or j.target_position for j in jobs)
         if has_rankings:
-            writer.writerow(["rank", "title", "company", "company_rank", "target_position", "company_alumni", "rating", "number_of_ratings", "target_salary", "normalized_annual_salary", "min_annual", "max_annual", "sort_key", "raw_salary", "url", "subject"])
+            writer.writerow(["rank", "title", "company", "alert_date", "company_rank", "target_position", "company_alumni", "rating", "number_of_ratings", "target_salary", "normalized_annual_salary", "min_annual", "max_annual", "sort_key", "raw_salary", "url", "subject"])
             for idx, j in enumerate(jobs, 1):
                 writer.writerow([
-                    idx, j.title, j.company,
+                    idx, j.title, j.company, j.display_alert_date,
                     j.display_company_rank, j.display_target_position,
                     j.company_alumni if j.company_alumni is not None else "",
                     j.rating if j.rating is not None else "",
@@ -1236,10 +1302,10 @@ class JobReporter:
                     j.raw_salary, j.url_or_contact, j.source_email_subject
                 ])
         else:
-            writer.writerow(["rank", "title", "company", "company_alumni", "normalized_annual_salary", "min_annual", "max_annual", "sort_key", "raw_salary", "url", "subject"])
+            writer.writerow(["rank", "title", "company", "alert_date", "company_alumni", "normalized_annual_salary", "min_annual", "max_annual", "sort_key", "raw_salary", "url", "subject"])
             for idx, j in enumerate(jobs, 1):
                 writer.writerow([
-                    idx, j.title, j.company,
+                    idx, j.title, j.company, j.display_alert_date,
                     j.company_alumni if j.company_alumni is not None else "",
                     j.normalized_annual_summary,
                     j.min_annual_salary, j.max_annual_salary, j.sort_key_salary,
@@ -1289,6 +1355,7 @@ class JobReporter:
             ("Rank", "num", lambda j, idx: str(idx)),
             ("Job Title", "text", title_cell),
             ("Company", "text", lambda j, idx: esc(j.company)),
+            ("Alert Date", "num", lambda j, idx: esc(j.display_alert_date)),
         ]
         if has_rankings:
             cols.append(("Co. Rank", "num", lambda j, idx: esc(j.display_company_rank)))
@@ -1433,12 +1500,21 @@ def run_pipeline(
     job_filter: JobFilter,
     output_format: str = "table",
     show_all: bool = False,
-    ranking_config: Optional[RankingConfig] = None
+    ranking_config: Optional[RankingConfig] = None,
+    days: Optional[int] = None
 ) -> int:
     """Executes ingestion -> parsing -> filtering -> sorting -> reporting."""
     print("📥 Ingesting emails...", file=sys.stderr)
     emails = input_source.fetch_emails()
     print(f"   ✓ Ingested {len(emails)} raw email(s)", file=sys.stderr)
+
+    if days is not None and days > 0:
+        emails, skipped = filter_emails_by_recency(emails, days)
+        print(
+            f"   ✓ Kept {len(emails)} email(s) from the last {days} day(s) "
+            f"({skipped} older skipped)",
+            file=sys.stderr
+        )
 
     parser = JobParser()
     all_jobs: List[JobAlert] = []
@@ -1517,6 +1593,9 @@ Examples:
 
   # Filter only jobs paying at least $160,000 / year:
   python3 job_alert_filter.py -i alerts.txt --min-salary 160000
+
+  # Only consider emails received in the last 2 days:
+  python3 job_alert_filter.py -i emails/ --days 2
         """
     )
     parser.add_argument(
@@ -1558,6 +1637,12 @@ Examples:
         help="Show all parsed jobs without filtering (useful for inspecting raw alert streams)"
     )
     parser.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help="Only include emails received within the last N days (default: no limit)"
+    )
+    parser.add_argument(
         "--include",
         nargs="+",
         help="Additional custom keywords to match for target roles"
@@ -1567,53 +1652,73 @@ Examples:
         nargs="+",
         help="Custom keywords to exclude"
     )
+    add_common_config_args(parser)
     return parser
 
 
-def main() -> int:
+def main(argv: Optional[List[str]] = None) -> int:
     parser = build_cli()
-    args = parser.parse_args()
+    argv = list(argv) if argv is not None else sys.argv[1:]
+    args = parser.parse_args(argv)
 
     try:
-        source = LocalFileEmailSource(args.input)
+        normalized, config_path, config_source = load_and_validate_config(
+            args.config, args.no_config, cwd=Path.cwd()
+        )
+    except ConfigError as e:
+        print(f"[Error] {e}", file=sys.stderr)
+        return 1
+
+    if config_path is not None or args.no_config or args.config or args.print_config:
+        print(config_source, file=sys.stderr)
+
+    resolved = resolve_job_alert_filter_config(
+        normalized, config_path.parent if config_path else None, args, argv=argv
+    )
+
+    if args.print_config:
+        print_resolved_config(resolved)
+        return 0
+
+    input_path = resolved["input"]["path"]
+    try:
+        source = LocalFileEmailSource(input_path)
     except Exception as e:
-        print(f"[Error] Failed to initialize source '{args.input}': {e}", file=sys.stderr)
+        print(f"[Error] Failed to initialize source '{input_path}': {e}", file=sys.stderr)
         return 1
 
     ranking_config = None
-    if not args.no_rankings:
-        rankings_path = args.rankings or ("rankings.csv" if os.path.exists("rankings.csv") else None)
+    if resolved["ranking"]["enabled"]:
+        rankings_path = resolved["ranking"]["rankings_file"]
+        if not rankings_path:
+            rankings_path = "rankings.csv" if os.path.exists("rankings.csv") else None
         if rankings_path:
             try:
                 ranking_config = RankingConfig.load_from_file(rankings_path)
-                print(f"🎯 Loaded rankings from CSV '{rankings_path}' ({len(ranking_config.companies)} companies)", file=sys.stderr)
+                print(
+                    f"🎯 Loaded rankings from CSV '{rankings_path}' ({len(ranking_config.companies)} companies)",
+                    file=sys.stderr,
+                )
             except Exception as e:
                 print(f"[Warning] Could not load rankings from '{rankings_path}': {e}", file=sys.stderr)
-
-    custom_include = None
-    if args.include:
-        custom_include = JobFilter.DEFAULT_INCLUDE_KEYWORDS + args.include
-
-    custom_exclude = None
-    if args.exclude:
-        custom_exclude = JobFilter.DEFAULT_EXCLUDE_KEYWORDS + args.exclude
 
     target_positions = list(ranking_config.positions.keys()) if ranking_config else None
 
     job_filter = JobFilter(
-        include_keywords=custom_include,
-        exclude_keywords=custom_exclude,
-        min_salary_threshold=args.min_salary,
-        min_alumni_threshold=args.min_alumni,
-        target_positions=target_positions
+        include_keywords=resolved["filter"]["include"],
+        exclude_keywords=resolved["filter"]["exclude"],
+        min_salary_threshold=resolved["filter"]["min_salary"],
+        min_alumni_threshold=resolved["filter"]["min_alumni"],
+        target_positions=target_positions,
     )
 
     return run_pipeline(
         input_source=source,
         job_filter=job_filter,
-        output_format=args.format,
-        show_all=args.all,
-        ranking_config=ranking_config
+        output_format=resolved["output"]["format"],
+        show_all=not resolved["filter"]["enabled"],
+        ranking_config=ranking_config,
+        days=resolved["input"]["days"],
     )
 
 

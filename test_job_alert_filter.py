@@ -3,9 +3,18 @@
 Unit tests for Job Alert Filter & Salary Ranker
 """
 
+import argparse
+import io
+import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
+from pathlib import Path
+
 from job_alert_filter import (
     CompanyPreference,
     JobAlert,
@@ -15,7 +24,16 @@ from job_alert_filter import (
     JobReporter,
     LocalFileEmailSource,
     RankingConfig,
-    build_cli
+    build_cli,
+    filter_emails_by_recency,
+    main as jaf_main,
+    parse_email_date,
+)
+from job_alert_config import (
+    ConfigError,
+    load_and_validate_config,
+    resolve_download_emails_config,
+    resolve_job_alert_filter_config,
 )
 
 
@@ -924,6 +942,237 @@ View job: https://www.linkedin.com/comm/jobs/view/4469398888/
         )
         self.assertIsNone(job_empty.target_position)
         self.assertEqual(job_empty.display_target_position, "-")
+
+
+class TestAlertDateAndRecency(unittest.TestCase):
+    def test_parser_propagates_alert_date(self):
+        parser = JobParser()
+        email = RawEmail(
+            subject="Job Alert: Senior Frontend Developer",
+            body="Position: Senior Frontend Engineer\nCompany: Acme Corp\nApply: https://acme.com/apply",
+            date="Sat, 28 Nov 2026 04:59:26 +0000",
+        )
+        jobs = parser.parse_email(email)
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].alert_date, "Sat, 28 Nov 2026 04:59:26 +0000")
+        self.assertEqual(jobs[0].display_alert_date, "2026-11-28")
+
+    def test_alert_date_rendered_in_all_formats(self):
+        job = JobAlert(
+            title="Staff Engineer",
+            company="Acme Corp",
+            raw_salary=None,
+            min_annual_salary=None,
+            max_annual_salary=None,
+            sort_key_salary=0.0,
+            url_or_contact="https://acme.com",
+            source_email_subject="",
+            alert_date="Sat, 28 Nov 2026 04:59:26 +0000",
+        )
+        table = JobReporter.render([job], output_format="table")
+        self.assertIn("Alert Date", table)
+        self.assertIn("2026-11-28", table)
+
+        markdown = JobReporter.render([job], output_format="markdown")
+        self.assertIn("| Alert Date |", markdown)
+        self.assertIn("2026-11-28", markdown)
+
+        csv_out = JobReporter.render([job], output_format="csv")
+        self.assertIn("alert_date", csv_out)
+        self.assertIn("2026-11-28", csv_out)
+
+        html_out = JobReporter.render([job], output_format="html")
+        self.assertIn("Alert Date", html_out)
+        self.assertIn("2026-11-28", html_out)
+
+    def test_parse_email_date_handles_invalid_values(self):
+        self.assertIsNone(parse_email_date(None))
+        self.assertIsNone(parse_email_date("not a real date"))
+        parsed = parse_email_date("Sun, 29 Nov 2026 01:08:26 +0000")
+        self.assertEqual(parsed.tzinfo is not None, True)
+        self.assertEqual(parsed.year, 2026)
+
+    def test_filter_emails_by_recency(self):
+        now = datetime(2026, 11, 29, 3, 0, tzinfo=timezone.utc)
+        emails = [
+            RawEmail(subject="today", body="", date="Sun, 29 Nov 2026 01:00:00 +0000"),
+            RawEmail(subject="yesterday", body="", date="Sat, 28 Nov 2026 04:59:26 +0000"),
+            RawEmail(subject="old", body="", date="Sat, 07 Nov 2026 04:59:26 +0000"),
+            RawEmail(subject="unknown", body="", date=None),
+        ]
+        kept, skipped = filter_emails_by_recency(emails, days=1, now=now)
+        self.assertEqual([e.subject for e in kept], ["today", "yesterday", "unknown"])
+        self.assertEqual(skipped, 1)
+
+        kept_all, skipped_all = filter_emails_by_recency(emails, days=None, now=now)
+        self.assertEqual(len(kept_all), 4)
+        self.assertEqual(skipped_all, 0)
+
+    def test_cli_days_argument(self):
+        parser = build_cli()
+        args = parser.parse_args(["--days", "2"])
+        self.assertEqual(args.days, 2)
+        args = parser.parse_args([])
+        self.assertIsNone(args.days)
+
+
+class TestJobAlertConfig(unittest.TestCase):
+    def write_config(self, dir_path: Path, name: str = "job_alert_filter.toml", content: str = "") -> Path:
+        p = dir_path / name
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_auto_discover_only_canonical_name(self):
+        with tempfile.TemporaryDirectory() as td:
+            cwd = Path(td)
+            self.write_config(cwd, "job_alert_filter.toml", "[output]\nformat = 'markdown'\n")
+            normalized, path, source = load_and_validate_config(None, False, cwd=cwd)
+            self.assertIsNotNone(path)
+            self.assertEqual(path.name, "job_alert_filter.toml")
+            self.assertIn("auto-discovered", source)
+            self.assertEqual(normalized["output"]["format"], "markdown")
+
+            # Non-canonical name should not be auto-discovered
+            cwd2 = Path(td) / "other"
+            cwd2.mkdir()
+            self.write_config(cwd2, ".job-alert-filter.toml", "[output]\nformat = 'csv'\n")
+            normalized2, path2, source2 = load_and_validate_config(None, False, cwd=cwd2)
+            self.assertIsNone(normalized2)
+            self.assertIsNone(path2)
+            self.assertEqual(source2, "Config: none")
+
+    def test_strict_validation_unknown_key(self):
+        with tempfile.TemporaryDirectory() as td:
+            cwd = Path(td)
+            self.write_config(cwd, content="[filter]\nunknown_key = true\n")
+            with self.assertRaises(ConfigError) as ctx:
+                load_and_validate_config(None, False, cwd=cwd)
+            self.assertIn("Unknown config key(s) in '[filter]'", str(ctx.exception))
+
+    def test_whole_file_validation_across_sections(self):
+        with tempfile.TemporaryDirectory() as td:
+            cwd = Path(td)
+            self.write_config(cwd, content="[download]\noutput_dir = 123\n")
+            # Should fail regardless of which CLI consumes it; loader validates whole file.
+            with self.assertRaises(ConfigError) as ctx:
+                load_and_validate_config(None, False, cwd=cwd)
+            self.assertIn("download.output_dir", str(ctx.exception))
+
+    def test_relative_paths_resolve_from_config_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            cwd = Path(td)
+            cfg_dir = cwd / "cfg"
+            cfg_dir.mkdir()
+            self.write_config(cfg_dir, content="""
+[input]
+path = "../alerts.txt"
+
+[ranking]
+rankings_file = "rankings.csv"
+
+[download]
+output_dir = "../emails"
+credentials = "creds.json"
+token = "token.json"
+""")
+            normalized, path, _ = load_and_validate_config(str(cfg_dir / "job_alert_filter.toml"), False, cwd=cwd)
+            resolved = resolve_job_alert_filter_config(normalized, path.parent, build_cli().parse_args([]), argv=[])
+            self.assertEqual(Path(resolved["input"]["path"]), (cfg_dir / "../alerts.txt").resolve())
+            self.assertEqual(Path(resolved["ranking"]["rankings_file"]), (cfg_dir / "rankings.csv").resolve())
+            resolved_dl = resolve_download_emails_config(normalized, path.parent, argparse.Namespace(days=1, query=None, output="emails", credentials="credentials.json", token="token.json", max_results=50, keep_old=False), argv=[])
+            self.assertEqual(Path(resolved_dl["download"]["output_dir"]), (cfg_dir / "../emails").resolve())
+            self.assertEqual(Path(resolved_dl["download"]["credentials"]), (cfg_dir / "creds.json").resolve())
+
+    def test_merge_precedence_and_list_modes(self):
+        with tempfile.TemporaryDirectory() as td:
+            cwd = Path(td)
+            self.write_config(cwd, content="""
+[filter]
+min_salary = 100000
+include = ["svelte"]
+exclude = ["wordpress"]
+include_mode = "extend"
+exclude_mode = "replace"
+
+[output]
+format = "markdown"
+""")
+            normalized, path, _ = load_and_validate_config(None, False, cwd=cwd)
+            args = build_cli().parse_args(["--include", "webgl", "--format", "csv"])
+            resolved = resolve_job_alert_filter_config(normalized, path.parent, args, argv=["--include", "webgl", "--format", "csv"])
+            # min_salary from config
+            self.assertEqual(resolved["filter"]["min_salary"], 100000.0)
+            # include: defaults + config(svelte) + CLI(webgl)
+            self.assertIn("react", resolved["filter"]["include"])
+            self.assertIn("svelte", resolved["filter"]["include"])
+            self.assertIn("webgl", resolved["filter"]["include"])
+            # exclude: replace mode means only config list, no defaults
+            self.assertEqual(resolved["filter"]["exclude"], ["wordpress"])
+            # CLI format overrides config
+            self.assertEqual(resolved["output"]["format"], "csv")
+
+    def test_no_config_and_config_conflict(self):
+        with tempfile.TemporaryDirectory() as td:
+            cwd = Path(td)
+            self.write_config(cwd)
+            with self.assertRaises(ConfigError):
+                load_and_validate_config("job_alert_filter.toml", True, cwd=cwd)
+
+    def test_download_query_days_interaction(self):
+        with tempfile.TemporaryDirectory() as td:
+            cwd = Path(td)
+            self.write_config(cwd, content="""
+[download]
+days = 7
+query = "from:linkedin.com"
+""")
+            normalized, path, _ = load_and_validate_config(None, False, cwd=cwd)
+            # explicit CLI --days overrides config query
+            args = argparse.Namespace(days=2, query=None, output="emails", credentials="credentials.json", token="token.json", max_results=50, keep_old=False)
+            resolved = resolve_download_emails_config(normalized, path.parent, args, argv=["--days", "2"])
+            self.assertEqual(resolved["download"]["days"], 2)
+            self.assertIsNone(resolved["download"]["query"])
+
+            # explicit CLI --query wins
+            args2 = argparse.Namespace(days=2, query="from:naukri.com", output="emails", credentials="credentials.json", token="token.json", max_results=50, keep_old=False)
+            resolved2 = resolve_download_emails_config(normalized, path.parent, args2, argv=["--days", "2", "--query", "from:naukri.com"])
+            self.assertEqual(resolved2["download"]["query"], "from:naukri.com")
+
+    def test_print_config_json_and_no_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            cwd = Path(td)
+            alerts = cwd / "alerts.txt"
+            alerts.write_text("From: a@b.com\nSubject: Frontend Developer\n\nPosition: Frontend Developer\nCompany: Acme\n", encoding="utf-8")
+            cfg = cwd / "job_alert_filter.toml"
+            cfg.write_text('[output]\nformat = "markdown"\n', encoding="utf-8")
+
+            cmd = [sys.executable, str(Path(__file__).with_name("job_alert_filter.py")), "--config", str(cfg), "--print-config"]
+            proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["output"]["format"], "markdown")
+            self.assertIn("filter", data)
+            self.assertIn("download", data)
+            self.assertIsNone(data["input"]["days"])
+
+            # --no-config prints defaults + CLI overrides
+            cmd2 = [sys.executable, str(Path(__file__).with_name("job_alert_filter.py")), "--no-config", "--print-config", "--format", "csv"]
+            proc2 = subprocess.run(cmd2, cwd=str(cwd), capture_output=True, text=True)
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            data2 = json.loads(proc2.stdout)
+            self.assertEqual(data2["output"]["format"], "csv")
+            self.assertEqual(data2["input"]["path"], "alerts.txt")
+
+    def test_backward_compat_no_config_no_extra_stderr(self):
+        with tempfile.TemporaryDirectory() as td:
+            cwd = Path(td)
+            alerts = cwd / "alerts.txt"
+            alerts.write_text("From: a@b.com\nSubject: Senior Frontend Engineer\n\nPosition: Senior Frontend Engineer\nCompany: Acme\nSalary: $150,000 / year\n", encoding="utf-8")
+            cmd = [sys.executable, str(Path(__file__).with_name("job_alert_filter.py")), "-i", str(alerts), "--no-rankings"]
+            proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("Config:", proc.stderr)
+            self.assertIn("Acme", proc.stdout)
 
 
 if __name__ == "__main__":

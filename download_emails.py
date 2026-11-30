@@ -22,6 +22,14 @@ from email.parser import BytesParser
 from pathlib import Path
 from typing import List, Optional
 
+from job_alert_config import (
+    ConfigError,
+    add_common_config_args,
+    load_and_validate_config,
+    print_resolved_config,
+    resolve_download_emails_config,
+)
+
 try:
     from google.auth.exceptions import RefreshError
     from google.auth.transport.requests import Request
@@ -233,18 +241,43 @@ def main():
         action="store_true",
         help="Keep existing .eml files in the output directory instead of clearing them before download"
     )
-    args = parser.parse_args()
-
-    query = args.query if args.query else f"newer_than:{args.days}d"
+    add_common_config_args(parser)
+    argv = sys.argv[1:]
+    args = parser.parse_args(argv)
 
     try:
-        service = get_gmail_service(credentials_path=args.credentials, token_path=args.token)
+        normalized, config_path, config_source = load_and_validate_config(
+            args.config, args.no_config, cwd=Path.cwd()
+        )
+    except ConfigError as e:
+        print(f"[Error] {e}", file=sys.stderr)
+        return 1
+
+    if config_path is not None or args.no_config or args.config or args.print_config:
+        print(config_source, file=sys.stderr)
+
+    resolved = resolve_download_emails_config(
+        normalized, config_path.parent if config_path else None, args, argv=argv
+    )
+
+    if args.print_config:
+        print_resolved_config(resolved)
+        return 0
+
+    download_cfg = resolved["download"]
+    query = download_cfg["query"] if download_cfg["query"] else f"newer_than:{download_cfg['days']}d"
+
+    try:
+        service = get_gmail_service(
+            credentials_path=download_cfg["credentials"],
+            token_path=download_cfg["token"],
+        )
         download_emails(
             service=service,
             query=query,
-            output_dir=args.output,
-            max_results=args.max_results,
-            clean=not args.keep_old,
+            output_dir=download_cfg["output_dir"],
+            max_results=download_cfg["max_results"],
+            clean=download_cfg["clean"],
         )
     except Exception as e:
         print(f"\n[Error] {e}", file=sys.stderr)

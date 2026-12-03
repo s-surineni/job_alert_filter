@@ -921,6 +921,24 @@ class JobParser:
             if is_valid_comp:
                 company = candidate_company
 
+        # If title was found by regex/pattern inside the block (not line 0),
+        # look for the company on the line immediately after the title line.
+        if not company and title:
+            title_idx = None
+            for i, line in enumerate(lines):
+                if line == title or line.strip() == title.strip():
+                    title_idx = i
+                    break
+            if title_idx is not None and title_idx + 1 < len(lines):
+                candidate_company = lines[title_idx + 1]
+                is_valid_comp = (
+                    not candidate_company.startswith(("http", "www", "View job", "Apply", "Location:", "Salary:"))
+                    and not re.search(r"^(?:\d+[\d,]*\s+(?:company\s+|school\s+)?alum|\d+[\d,]*\s+connection|actively hiring|easy apply|applicants?)", candidate_company, re.IGNORECASE)
+                    and len(candidate_company) < 80
+                )
+                if is_valid_comp:
+                    company = candidate_company
+
         if not company:
             # 1. Try to find company from subject like "at Stripe" or "@ Vercel"
             comp_match = re.search(r"(?:at|@)\s+([A-Za-z0-9\s&]{2,25})", email.subject, re.IGNORECASE)

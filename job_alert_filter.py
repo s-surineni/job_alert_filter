@@ -1178,6 +1178,86 @@ class JobFilter:
         return True, "Matched frontend criteria"
 
 
+def _normalize_identity_text(value: Optional[str]) -> str:
+    """Normalizes text so formatting differences do not defeat duplicate detection."""
+    normalized = re.sub(r"[^a-z0-9]+", " ", (value or "").lower())
+    return re.sub(r"\s+", " ", normalized).strip()
+
+
+def job_identity_key(job: "JobAlert") -> Tuple[str, str, str]:
+    """Returns the key identifying the same opening across alert emails."""
+    return (
+        _normalize_identity_text(job.title),
+        _normalize_identity_text(job.company),
+        job.display_alert_date,
+    )
+
+
+def _job_information_score(job: "JobAlert") -> int:
+    """Ranks duplicate copies so the most informative one is kept."""
+    score = 0
+    if job.url_or_contact and "/jobs/view/" in job.url_or_contact:
+        score += 4
+    if job.company_alumni:
+        score += 2
+    if job.sort_key_salary and job.sort_key_salary > 0:
+        score += 2
+    if job.raw_salary:
+        score += 1
+    return score
+
+
+def _backfill_job(target: "JobAlert", source: "JobAlert") -> None:
+    """Fills in missing metadata on target from a duplicate source."""
+    if target.company_alumni is None and source.company_alumni is not None:
+        target.company_alumni = source.company_alumni
+    if not target.sort_key_salary and source.sort_key_salary:
+        target.raw_salary = source.raw_salary
+        target.min_annual_salary = source.min_annual_salary
+        target.max_annual_salary = source.max_annual_salary
+        target.sort_key_salary = source.sort_key_salary
+        target.currency = source.currency
+    if (
+        (not target.url_or_contact or "/jobs/view/" not in target.url_or_contact)
+        and source.url_or_contact
+        and "/jobs/view/" in source.url_or_contact
+    ):
+        target.url_or_contact = source.url_or_contact
+
+
+def deduplicate_jobs(jobs: List["JobAlert"]) -> Tuple[List["JobAlert"], int]:
+    """
+    Collapses repeated postings sharing a title, company, and alert date.
+
+    The same opening often appears in several alert emails (or more than once
+    in one digest). Keeps the most informative copy and backfills missing
+    metadata from the duplicates. Returns the unique jobs and the number of
+    duplicate entries removed.
+    """
+    deduped: List["JobAlert"] = []
+    seen: Dict[Tuple[str, str, str], Tuple["JobAlert", int]] = {}
+    duplicates = 0
+
+    for job in jobs:
+        key = job_identity_key(job)
+        entry = seen.get(key)
+        if entry is None:
+            seen[key] = (job, len(deduped))
+            deduped.append(job)
+            continue
+
+        kept, index = entry
+        duplicates += 1
+        if _job_information_score(job) > _job_information_score(kept):
+            _backfill_job(job, kept)
+            deduped[index] = job
+            seen[key] = (job, index)
+        else:
+            _backfill_job(kept, job)
+
+    return deduped, duplicates
+
+
 # ==============================================================================
 # 5. Output Presenter Layer (JobReporter)
 # ==============================================================================
@@ -1549,6 +1629,13 @@ def run_pipeline(
         all_jobs.extend(alerts)
 
     print(f"   ✓ Extracted {len(all_jobs)} job opening(s)", file=sys.stderr)
+
+    all_jobs, duplicate_count = deduplicate_jobs(all_jobs)
+    print(
+        f"   ✓ Deduplicated to {len(all_jobs)} unique opening(s) "
+        f"({duplicate_count} duplicate(s) removed)",
+        file=sys.stderr
+    )
 
     # Apply company rankings if available
     if ranking_config:

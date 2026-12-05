@@ -25,6 +25,7 @@ from job_alert_filter import (
     LocalFileEmailSource,
     RankingConfig,
     build_cli,
+    deduplicate_jobs,
     filter_emails_by_recency,
     main as jaf_main,
     parse_email_date,
@@ -1041,6 +1042,76 @@ class TestAlertDateAndRecency(unittest.TestCase):
         self.assertEqual(args.days, 2)
         args = parser.parse_args([])
         self.assertIsNone(args.days)
+
+
+class TestJobDeduplication(unittest.TestCase):
+    @staticmethod
+    def make_job(title, company, alert_date="2026-12-04", **kwargs):
+        defaults = dict(
+            raw_salary=None,
+            min_annual_salary=None,
+            max_annual_salary=None,
+            sort_key_salary=0.0,
+            url_or_contact=None,
+            source_email_subject="Alert",
+        )
+        defaults.update(kwargs)
+        return JobAlert(title=title, company=company, alert_date=alert_date, **defaults)
+
+    def test_duplicate_title_company_and_date_collapsed(self):
+        jobs = [
+            self.make_job("Senior Web Engineer (AI Fluent)", "Experian",
+                          url_or_contact="https://www.linkedin.com/comm/jobs/view/4490081734/"),
+            self.make_job("Senior Web Engineer (AI Fluent)", "Experian",
+                          company_alumni=21,
+                          url_or_contact="https://www.linkedin.com/comm/jobs/view/4490081734/"),
+            self.make_job("Senior Web Engineer (AI Fluent)", "Experian",
+                          company_alumni=21,
+                          url_or_contact="https://www.linkedin.com/comm/jobs/view/4490081734/"),
+        ]
+        deduped, removed = deduplicate_jobs(jobs)
+        self.assertEqual(removed, 2)
+        self.assertEqual(len(deduped), 1)
+        self.assertEqual(deduped[0].company_alumni, 21)
+
+    def test_formatting_differences_do_not_defeat_deduplication(self):
+        jobs = [
+            self.make_job("Staff Software Engineer - Front End", "Agoda"),
+            self.make_job("Staff Software Engineer- Front End", "Agoda"),
+        ]
+        deduped, removed = deduplicate_jobs(jobs)
+        self.assertEqual(removed, 1)
+        self.assertEqual(len(deduped), 1)
+
+    def test_distinct_title_company_or_date_preserved(self):
+        jobs = [
+            self.make_job("Frontend Engineer", "Acme"),
+            self.make_job("Backend Engineer", "Acme"),
+            self.make_job("Frontend Engineer", "Other Co"),
+            self.make_job("Frontend Engineer", "Acme", alert_date="2026-12-03"),
+        ]
+        deduped, removed = deduplicate_jobs(jobs)
+        self.assertEqual(removed, 0)
+        self.assertEqual(len(deduped), 4)
+
+    def test_richest_duplicate_kept_and_missing_metadata_backfilled(self):
+        sparse = self.make_job("Frontend Engineer", "Acme")
+        rich = self.make_job(
+            "Frontend Engineer", "Acme",
+            raw_salary="$180k",
+            min_annual_salary=180000.0,
+            max_annual_salary=180000.0,
+            sort_key_salary=180000.0,
+            company_alumni=12,
+            url_or_contact="https://www.linkedin.com/comm/jobs/view/123/",
+        )
+        deduped, removed = deduplicate_jobs([sparse, rich])
+        self.assertEqual(removed, 1)
+        self.assertEqual(len(deduped), 1)
+        kept = deduped[0]
+        self.assertEqual(kept.company_alumni, 12)
+        self.assertEqual(kept.sort_key_salary, 180000.0)
+        self.assertIn("/jobs/view/123/", kept.url_or_contact)
 
 
 class TestJobAlertConfig(unittest.TestCase):

@@ -25,7 +25,7 @@ enabled = true
 # Minimum company alumni count; omit for no threshold.
 # min_alumni = 5
 # Extra keywords to include. include_mode controls how this combines with built-in defaults.
-include = ["web development"]
+include = ["web development", "fullstack", "full stack", "full-stack"]
 # Keywords to exclude. exclude_mode controls how this combines with built-in defaults.
 exclude = []
 # "extend" = built-in defaults + configured list; "replace" = configured list only.
